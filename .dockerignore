@@ -1,0 +1,35 @@
+# Never send secrets or local runtime state to an image build.
+.env
+.env.*
+*.env
+*.env.*
+!.env.example
+.secrets/
+.streamlit/secrets.toml
+*.pem
+*.key
+
+# Dataset exports, private data, and database files are supplied externally.
+**/data/
+**/uploads/
+**/private_data/
+**/customer_data/
+*.db
+*.sqlite
+*.sqlite3
+*.sql.gz
+**/*data.sql
+**/saffron_bank.sql
+/B1_Smart_Data_Masking_PII/
+
+# Build/test and local tooling state is not needed in runtime images.
+.git/
+.pytest_cache/
+.pytest-*/
+**/__pycache__/
+.venv/
+venv/
+.idea/
+.vscode/
+tests/
+docs/

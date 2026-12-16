@@ -1,0 +1,67 @@
+name: maskguard
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    environment:
+      MASKGUARD_ENV: ${MASKGUARD_ENV:-production}
+      MASKGUARD_JWT_SECRET_FILE: /run/secrets/jwt_secret
+      MASKGUARD_TOKENIZATION_KEY_FILE: /run/secrets/tokenization_key
+      MASKGUARD_DATABASE_URL_FILE: /run/secrets/database_url
+      MASKGUARD_AUTH_DB_PATH: /var/lib/maskguard/auth.sqlite3
+      MASKGUARD_AUDIT_DB_PATH: /var/lib/maskguard/audit.sqlite3
+      MASKGUARD_JWT_ISSUER: ${MASKGUARD_JWT_ISSUER:-maskguard}
+      MASKGUARD_JWT_AUDIENCE: ${MASKGUARD_JWT_AUDIENCE:-maskguard-api}
+      MASKGUARD_JWT_ACCESS_MINUTES: ${MASKGUARD_JWT_ACCESS_MINUTES:-15}
+      MASKGUARD_MAX_REQUEST_BYTES: ${MASKGUARD_MAX_REQUEST_BYTES:-65536}
+      MASKGUARD_QUERY_RATE_PER_MINUTE: ${MASKGUARD_QUERY_RATE_PER_MINUTE:-30}
+      MASKGUARD_LOGIN_RATE_PER_MINUTE: ${MASKGUARD_LOGIN_RATE_PER_MINUTE:-10}
+    secrets:
+      - jwt_secret
+      - tokenization_key
+      - database_url
+    volumes:
+      - maskguard_state:/var/lib/maskguard
+    expose:
+      - "8000"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.ui
+    environment:
+      MASKGUARD_API_URL: http://api:8000
+    ports:
+      - "127.0.0.1:${MASKGUARD_UI_PORT:-8501}:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+secrets:
+  jwt_secret:
+    file: ${MASKGUARD_JWT_SECRET_HOST_FILE:-./.secrets/jwt_secret}
+  tokenization_key:
+    file: ${MASKGUARD_TOKENIZATION_KEY_HOST_FILE:-./.secrets/tokenization_key}
+  # Mount a URL for an already initialized PostgreSQL database and
+  # least-privilege role. The database and its data are not bundled in images.
+  database_url:
+    file: ${MASKGUARD_DATABASE_URL_HOST_FILE:-./.secrets/database_url}
+
+volumes:
+  maskguard_state:

@@ -1,0 +1,62 @@
+"""Persistent audit storage tests use only temporary local SQLite files."""
+
+from concurrent.futures import ThreadPoolExecutor
+import sqlite3
+import uuid
+
+import pytest
+
+from security.audit_store import AuditStore
+from security.query_gateway import AuditEvent
+
+
+def make_event(index: int) -> AuditEvent:
+    return AuditEvent(
+        timestamp="2026-12-14T10:00:00+00:00",
+        role="ADMIN",
+        user_identifier=f"demo_admin_{index}",
+        query_id=str(uuid.uuid4()),
+        query_fingerprint="a" * 64,
+        outcome="SUCCESS",
+        returned_rows=2,
+        masking_actions={"FULL": 4},
+    )
+
+
+def test_audit_store_persists_allowlisted_metadata_and_excludes_query_data(tmp_path):
+    path = tmp_path / "audit.sqlite3"
+    store = AuditStore(path)
+    event = make_event(1)
+    store.write_event(event)
+
+    reopened = AuditStore(path)
+    saved = reopened.list_events()
+    assert saved == [event]
+
+    with sqlite3.connect(path) as connection:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(audit_events)")}
+        stored_text = repr(connection.execute("SELECT * FROM audit_events").fetchone())
+    assert columns == {
+        "event_id", "timestamp", "username", "role", "query_id", "query_fingerprint",
+        "outcome", "returned_rows", "masking_actions", "denied_reason",
+    }
+    assert not {"sql", "query", "parameters", "result", "rows", "customer_pii"} & columns
+    assert "synthetic.private@example.test" not in stored_text
+
+
+def test_audit_store_handles_concurrent_event_writes(tmp_path):
+    store = AuditStore(tmp_path / "concurrent-audit.sqlite3", busy_timeout_ms=10000)
+    events = [make_event(index) for index in range(64)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(store.write_event, events))
+
+    saved = store.list_events()
+    assert len(saved) == len(events)
+    assert {event.query_id for event in saved} == {event.query_id for event in events}
+
+
+def test_audit_store_refuses_protected_database_path(tmp_path):
+    protected_path = tmp_path / "protected.sqlite3"
+    protected_path.touch()
+    with pytest.raises(ValueError, match="separate"):
+        AuditStore(protected_path, forbidden_paths=[protected_path])

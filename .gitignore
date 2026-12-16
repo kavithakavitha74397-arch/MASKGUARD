@@ -1,0 +1,90 @@
+# Environment and local secrets
+.env
+.env.*
+*.env
+*.env.*
+!/.env.example
+.envrc
+.secrets/
+.streamlit/secrets.toml
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+
+# Python environments and caches
+.venv/
+venv/
+env/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+**/.pytest_cache/
+.pytest-*/
+**/.pytest-*/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local databases, backups, exports, and customer data
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db-*
+*.db-wal
+*.db-shm
+*.bak
+*.backup
+*.dump
+*.dump.*
+*.sql.gz
+*.sql.gz.*
+**/data/
+**/uploads/
+**/private_data/
+**/customer_data/
+*.csv
+**/*data.sql
+**/saffron_bank.sql
+
+# Legacy fixture SQL includes data dumps and destructive initialization scripts.
+/B1_Smart_Data_Masking_PII/B1_Smart_Data_Masking_PII/sql/
+
+# Legacy fixture files with embedded password defaults; not used by Railway
+/B1_Smart_Data_Masking_PII/B1_Smart_Data_Masking_PII/docker-compose.yml
+/B1_Smart_Data_Masking_PII/B1_Smart_Data_Masking_PII/sql/postgres/03_create_maskguard_reader.sh
+
+# Internal planning and legacy dataset-loader documentation/code
+/CODEX_MASTER_PLAN.md
+/FINAL_COMPLETION_TASK.md
+/B1_Smart_Data_Masking_PII/B1_Smart_Data_Masking_PII/README.md
+/B1_Smart_Data_Masking_PII/B1_Smart_Data_Masking_PII/load/README.md
+/B1_Smart_Data_Masking_PII/B1_Smart_Data_Masking_PII/load/load_sqlite.py
+
+# Logs, temporary files, and generated output
+*.log
+*.tmp
+*.temp
+tmp/
+temp/
+logs/
+secrets.*
+*.secret
+*.token
+*.pid
+*.out
+dist/
+build/
+
+# IDE and operating-system files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini

@@ -1,0 +1,4 @@
+# Placeholder only; this YAML file is not read by the runtime authorization system.
+# Runtime role/table/column permissions are in security/access_policies.py.
+# Runtime masking rules are in security/masking_policies.py.
+roles: {}

@@ -1,0 +1,22 @@
+# API and database
+fastapi
+uvicorn[standard]
+PyJWT
+argon2-cffi
+sqlalchemy
+psycopg[binary]
+
+# SQL parsing and policy configuration
+sqlglot
+PyYAML
+
+# Frontend
+streamlit
+requests
+
+# Configuration
+python-dotenv
+
+# Testing
+pytest
+httpx
