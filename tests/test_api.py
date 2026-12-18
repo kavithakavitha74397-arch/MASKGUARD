@@ -73,6 +73,18 @@ def test_health_is_minimal(client):
     assert client.get("/health").json() == {"status": "ok"}
 
 
+def test_status_reports_authenticated_role_and_active_backend(client):
+    token = login(client, "ANALYST")
+    response = client.get("/status", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["role"] == "ANALYST"
+    assert body["banking_backend"] == "sqlite"
+    assert body["visible_table_count"] >= 1
+    assert "PII_HIGH" in body["classification_summary"]
+    assert "synthetic" in body["integrity_evidence"].casefold()
+
+
 def test_schema_overview_requires_authentication_and_returns_policy_only(client):
     assert client.get("/schema").status_code == 401
     token = login(client, "SUPPORT_AGENT")

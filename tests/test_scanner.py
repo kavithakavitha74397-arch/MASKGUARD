@@ -10,6 +10,7 @@ from security.scanner import (
     render_markdown_report,
     scan_column,
 )
+from scripts.evaluate_classifier import FIXTURES, render_evaluation
 
 
 def test_detects_pan_pattern():
@@ -137,3 +138,14 @@ def test_report_shows_database_filename_without_local_path_or_username():
     assert "saffron_bank.db" in report
     assert r"C:\Users\SyntheticUser\Private\Organizer" not in report
     assert "SyntheticUser" not in report
+
+
+def test_labeled_synthetic_evaluation_reports_metrics_without_sample_values():
+    report = render_evaluation()
+    assert f"Evaluated columns: **{len(FIXTURES)}**" in report
+    assert "Precision (TP/(TP+FP))" in report
+    assert "Recall (TP/(TP+FN))" in report
+    assert "Accuracy ((TP+TN)/all decisions)" in report
+    assert "column name indicates email address" in report
+    assert "fictional@example.test" not in report
+    assert "+91 98765 43210" not in report

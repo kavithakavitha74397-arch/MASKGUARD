@@ -106,10 +106,13 @@ class MaskguardAPIClient:
             raise APIError(502, "MASKGUARD returned an invalid identity response.")
         return {"username": identity["username"], "role": identity["role"]}
 
-    def query(self, token: str, sql: str, parameters: Mapping[str, Any]) -> dict[str, Any]:
+    def query(self, token: str, sql: str, parameters: Mapping[str, Any], purpose: str | None = None) -> dict[str, Any]:
+        payload = {"sql": sql, "parameters": dict(parameters)}
+        if purpose is not None:
+            payload["purpose"] = purpose
         response = self._request(
             "POST", "/query", token=token,
-            payload={"sql": sql, "parameters": dict(parameters)},
+            payload=payload,
         )
         if not isinstance(response, dict) or not isinstance(response.get("rows"), list):
             raise APIError(502, "MASKGUARD returned an invalid query response.")
@@ -125,6 +128,12 @@ class MaskguardAPIClient:
         response = self._request("GET", "/schema", token=token)
         if not isinstance(response, dict) or any(not isinstance(value, list) for value in response.values()):
             raise APIError(502, "MASKGUARD returned an invalid schema response.")
+        return response
+
+    def status(self, token: str) -> dict[str, Any]:
+        response = self._request("GET", "/status", token=token)
+        if not isinstance(response, dict):
+            raise APIError(502, "MASKGUARD returned an invalid status response.")
         return response
 
     def scanner(self, token: str) -> dict[str, Any]:

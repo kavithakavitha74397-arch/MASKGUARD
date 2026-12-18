@@ -28,6 +28,7 @@ class UserResponse(BaseModel):
 class QueryRequest(StrictModel):
     sql: str = Field(min_length=1, max_length=100_000)
     parameters: dict[str, Any] = Field(default_factory=dict)
+    purpose: str | None = Field(default=None, max_length=64)
 
 
 class QueryResponse(BaseModel):
@@ -37,9 +38,12 @@ class QueryResponse(BaseModel):
     # Additive metadata lets clients label protected versus approved FULL
     # values without reproducing gateway policy or inspecting cell contents.
     masking_actions_by_column: dict[str, str] = Field(default_factory=dict)
+    policy_rule_id: str = "BASELINE_ROLE_POLICY"
+    decision_reason: str = "Baseline role policy applied."
 
 
 class AuditResponse(BaseModel):
+    event_id: int | None = None
     timestamp: str
     username: str | None
     role: str
@@ -49,6 +53,11 @@ class AuditResponse(BaseModel):
     returned_rows: int
     masking_actions: dict[str, int]
     denied_reason: str | None
+    purpose: str = "unspecified"
+    policy_rule_id: str = "BASELINE_ROLE_POLICY"
+    decision_reason: str = "Baseline role policy applied."
+    event_hash: str | None = None
+    backend: str = "unknown"
 
 
 class HealthResponse(BaseModel):

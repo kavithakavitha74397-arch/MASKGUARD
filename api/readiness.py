@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Mapping
 
 from dotenv import load_dotenv
-from api.database_config import database_url_from_environment, secret_from_environment
+from api.database_config import banking_backend_from_environment, database_url_from_environment, secret_from_environment
 from sqlalchemy import inspect
 
 load_dotenv()
@@ -79,7 +79,8 @@ def inspect_readiness(environ: Mapping[str, str] | None = None) -> list[Readines
 
     database_url_error = False
     try:
-        database_url = database_url_from_environment(env)
+        selected_backend = banking_backend_from_environment(env)
+        database_url = database_url_from_environment(env) if selected_backend == "postgresql" else None
     except ValueError as exc:
         checks.append(ReadinessCheck("database_url", "FAIL", str(exc)))
         database_url_error = True

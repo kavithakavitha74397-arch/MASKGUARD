@@ -11,6 +11,7 @@ import sqlite3
 from threading import RLock
 import time
 import uuid
+from dataclasses import field, replace
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -35,6 +36,7 @@ from security.access_policies import (
     foreign_key_join_allowed, where_lookup_allowed,
 )
 from security.scanner import UNKNOWN_RESTRICTED, ColumnFinding, SchemaScan, scan_database
+from security.context_policy import ContextDecision, decide_context
 
 DEFAULT_DATABASE = (
     Path(__file__).resolve().parents[1]
@@ -58,6 +60,13 @@ class AuditEvent:
     returned_rows: int
     masking_actions: dict[str, int]
     denied_reason: str | None = None
+    event_id: int | None = field(default=None, compare=False)
+    previous_hash: str | None = field(default=None, compare=False)
+    event_hash: str | None = field(default=None, compare=False)
+    purpose: str = "unspecified"
+    policy_rule_id: str = "BASELINE_ROLE_POLICY"
+    decision_reason: str = "Baseline role policy applied."
+    backend: str = "unknown"
 
 
 @dataclass(frozen=True)
@@ -68,6 +77,8 @@ class QueryResult:
     rows: list[dict[str, Any]]
     audit_event: AuditEvent
     masking_actions_by_column: dict[str, str]
+    policy_rule_id: str = "BASELINE_ROLE_POLICY"
+    decision_reason: str = "Baseline role policy applied."
 
 
 class GatewayError(Exception):
@@ -335,6 +346,9 @@ class SQLQueryGateway:
         returned_rows: int = 0,
         masking_actions: Mapping[str, int] | None = None,
         denied_reason: str | None = None,
+        purpose: str = "unspecified",
+        policy_rule_id: str = "BASELINE_ROLE_POLICY",
+        decision_reason: str = "Baseline role policy applied.",
     ) -> AuditEvent:
         event = AuditEvent(
             timestamp=datetime.now(timezone.utc).isoformat(),
@@ -346,9 +360,14 @@ class SQLQueryGateway:
             returned_rows=returned_rows,
             masking_actions=dict(masking_actions or {}),
             denied_reason=denied_reason,
+            purpose=purpose,
+            policy_rule_id=policy_rule_id,
+            decision_reason=decision_reason,
+            backend=self.backend.dialect_name,
         )
         if self.audit_store is not None:
-            self.audit_store.write_event(event)
+            event_id, previous_hash, event_hash = self.audit_store.write_event(event)
+            event = replace(event, event_id=event_id, previous_hash=previous_hash, event_hash=event_hash)
         self.audit_events.append(event)
         return event
 
@@ -361,6 +380,9 @@ class SQLQueryGateway:
         *,
         user_identifier: str | None = None,
         outcome: str = "DENIED",
+        purpose: str = "unspecified",
+        policy_rule_id: str = "BASELINE_ROLE_POLICY",
+        decision_reason: str = "Baseline role policy applied.",
     ) -> None:
         event = self._make_event(
             role=role,
@@ -369,6 +391,9 @@ class SQLQueryGateway:
             fingerprint=fingerprint,
             outcome=outcome,
             denied_reason=code,
+            purpose=purpose,
+            policy_rule_id=policy_rule_id,
+            decision_reason=decision_reason,
         )
         raise GatewayError(code, event) from None
 
@@ -617,10 +642,11 @@ class SQLQueryGateway:
         parameters: Mapping[str, Any] | None = None,
         *,
         user_identifier: str | None = None,
+        purpose: str | None = None,
     ) -> QueryResult:
         """Serialize gateway use so a cleanup failure stops queued requests."""
         with self._execution_lock:
-            return self._execute_locked(query, role, parameters, user_identifier=user_identifier)
+            return self._execute_locked(query, role, parameters, user_identifier=user_identifier, purpose=purpose)
 
     def _execute_locked(
         self,
@@ -629,11 +655,13 @@ class SQLQueryGateway:
         parameters: Mapping[str, Any] | None = None,
         *,
         user_identifier: str | None = None,
+        purpose: str | None = None,
     ) -> QueryResult:
         """Validate, execute, mask, and audit one SELECT request."""
         query_id = str(uuid.uuid4())
         fingerprint = self._fingerprint(query)
         safe_role = self._safe_role(role)
+        context_decision = ContextDecision(True, "CTX_MISSING_BASELINE", "Purpose is missing; baseline role and masking policy applies without purpose-based expansion.", "unspecified")
         if self._unusable:
             self._reject("GATEWAY_UNAVAILABLE", safe_role, query_id, fingerprint, user_identifier=user_identifier, outcome="ERROR")
         if safe_role == "UNKNOWN":
@@ -643,8 +671,17 @@ class SQLQueryGateway:
         try:
             parsed = self._parse_select(query)
             sources, aliases = self._source_tables(parsed)
+            context_decision = decide_context(safe_role, set(sources), purpose)
+            if not context_decision.allowed:
+                self._reject(
+                    context_decision.rule_id, safe_role, query_id, fingerprint,
+                    user_identifier=user_identifier, purpose=context_decision.purpose,
+                    policy_rule_id=context_decision.rule_id, decision_reason=context_decision.reason,
+                )
             projection_sources = self._projection_sources(parsed, sources, aliases)
             self._authorize_select(parsed, sources, aliases, safe_role, projection_sources)
+        except GatewayError:
+            raise
         except ValueError as error:
             reason = str(error) if str(error).isupper() or "_" in str(error) else "UNSUPPORTED_QUERY_STRUCTURE"
             self._reject(reason, safe_role, query_id, fingerprint, user_identifier=user_identifier)
@@ -785,12 +822,17 @@ class SQLQueryGateway:
                 outcome="SUCCESS",
                 returned_rows=len(masked_rows),
                 masking_actions=action_counts,
+                purpose=context_decision.purpose,
+                policy_rule_id=context_decision.rule_id,
+                decision_reason=context_decision.reason,
             )
             return QueryResult(
                 query_id=query_id,
                 rows=masked_rows,
                 audit_event=event,
                 masking_actions_by_column=column_actions,
+                policy_rule_id=context_decision.rule_id,
+                decision_reason=context_decision.reason,
             )
         except (GatewayError, AuditWriteError):
             raise

@@ -189,6 +189,11 @@ def _query_page(client: MaskguardAPIClient, token: str, identity: dict[str, str]
     st.info(role_description(identity["role"]))
     st.caption("Results are authorized and masked by the FastAPI gateway before they reach this page.")
     with st.form("maskguard_query"):
+        purpose = st.selectbox(
+            "Declared business purpose",
+            ("general_read", "customer_support", "risk_analytics", "audit_review"),
+            help="Purpose only narrows the authenticated role's existing access; it never grants new permissions.",
+        )
         sql = st.text_area("SQL SELECT", value=st.session_state.get("maskguard_sql", "SELECT emailid, mob_no FROM customers LIMIT 5"),
                            height=150, help="Only queries accepted by your backend role policy will run.", key="maskguard_sql_editor")
         parameters_text = st.text_area("Named parameters (JSON object)", value=st.session_state.get("maskguard_parameters", "{}"), height=90,
@@ -202,7 +207,7 @@ def _query_page(client: MaskguardAPIClient, token: str, identity: dict[str, str]
             if not isinstance(parameters, dict):
                 raise ValueError("Parameters must be a JSON object.")
             with st.spinner("Submitting query to the MASKGUARD API…"):
-                response = client.query(token, sql, parameters)
+                response = client.query(token, sql, parameters, purpose=purpose)
         except json.JSONDecodeError:
             st.error("Parameters must be valid JSON.")
             return
@@ -228,6 +233,8 @@ def _query_page(client: MaskguardAPIClient, token: str, identity: dict[str, str]
     if response.get("query_id"):
         st.caption(f"Query ID: `{response['query_id']}`")
     _render_treatments(response.get("masking_actions_by_column", {}))
+    if response.get("decision_reason"):
+        st.caption(f"Context policy: {response.get('policy_rule_id', 'baseline')} · {response['decision_reason']}")
     if response["rows"]:
         st.dataframe(response["rows"], width="stretch", hide_index=True)
     else:
@@ -276,11 +283,29 @@ def _dashboard_page(client: MaskguardAPIClient, token: str, identity: dict[str, 
     schema = _load_schema(client, token)
     if schema is None:
         return
+    try:
+        status = client.status(token)
+    except APIError as error:
+        if error.status_code == 401:
+            _clear_session()
+        st.warning("Live backend status is unavailable. See the verification reports for tested scope and limitations.")
+        status = None
     columns = [column for table_columns in schema.values() for column in table_columns]
-    col1, col2, col3 = st.columns(3)
+    col1, col2, col3, col4 = st.columns(4)
     col1.metric("Database tables", len(schema))
     col2.metric("Reviewed columns", sum(column["classification"] != "UNKNOWN_RESTRICTED" for column in columns))
     col3.metric("Restricted for this role", sum(column["access"] == "D" for column in columns))
+    if status:
+        col4.metric("Banking data backend", status.get("banking_backend", "unknown").upper())
+        st.markdown("### Verification context")
+        st.caption(status.get("backend_verification", "Verification status unavailable."))
+        st.caption(status.get("integrity_evidence", "Integrity evidence unavailable."))
+        st.caption("Live metadata above describes the connected API. Integrity and backend verification notes describe recorded test evidence.")
+        st.markdown("#### Visible classification summary")
+        st.dataframe([
+            {"Classification": label, "Visible columns": count}
+            for label, count in sorted(status.get("classification_summary", {}).items())
+        ], width="stretch", hide_index=True)
     st.markdown("### Workspace overview")
     left, right = st.columns([1.5, 1])
     with left:

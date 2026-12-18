@@ -6,6 +6,7 @@ services:
       context: .
       dockerfile: Dockerfile.api
     environment:
+      MASKGUARD_BANKING_BACKEND: ${MASKGUARD_BANKING_BACKEND:-postgresql}
       MASKGUARD_ENV: ${MASKGUARD_ENV:-production}
       MASKGUARD_JWT_SECRET_FILE: /run/secrets/jwt_secret
       MASKGUARD_TOKENIZATION_KEY_FILE: /run/secrets/tokenization_key

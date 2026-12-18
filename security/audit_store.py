@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -79,17 +80,37 @@ class AuditStore:
                         outcome TEXT NOT NULL,
                         returned_rows INTEGER NOT NULL CHECK (returned_rows >= 0),
                         masking_actions TEXT NOT NULL,
-                        denied_reason TEXT
+                        denied_reason TEXT,
+                        previous_hash TEXT,
+                        event_hash TEXT,
+                        purpose TEXT NOT NULL DEFAULT 'unspecified',
+                        policy_rule_id TEXT NOT NULL DEFAULT 'BASELINE_ROLE_POLICY',
+                        decision_reason TEXT NOT NULL DEFAULT 'Baseline role policy applied.',
+                        backend TEXT NOT NULL DEFAULT 'unknown'
                     )"""
                 )
+                columns = {row["name"] for row in connection.execute("PRAGMA table_info(audit_events)")}
+                if "previous_hash" not in columns:
+                    connection.execute("ALTER TABLE audit_events ADD COLUMN previous_hash TEXT")
+                if "event_hash" not in columns:
+                    connection.execute("ALTER TABLE audit_events ADD COLUMN event_hash TEXT")
+                if "purpose" not in columns:
+                    connection.execute("ALTER TABLE audit_events ADD COLUMN purpose TEXT NOT NULL DEFAULT 'unspecified'")
+                if "policy_rule_id" not in columns:
+                    connection.execute("ALTER TABLE audit_events ADD COLUMN policy_rule_id TEXT NOT NULL DEFAULT 'BASELINE_ROLE_POLICY'")
+                if "decision_reason" not in columns:
+                    connection.execute("ALTER TABLE audit_events ADD COLUMN decision_reason TEXT NOT NULL DEFAULT 'Baseline role policy applied.'")
+                if "backend" not in columns:
+                    connection.execute("ALTER TABLE audit_events ADD COLUMN backend TEXT NOT NULL DEFAULT 'unknown'")
                 connection.execute(
                     "CREATE INDEX IF NOT EXISTS idx_audit_events_timestamp "
                     "ON audit_events(timestamp, event_id)"
                 )
+                self._backfill_chain(connection)
         except sqlite3.Error as error:
             raise AuditWriteError("Audit storage initialization failed") from error
 
-    def write_event(self, event: object) -> None:
+    def write_event(self, event: object) -> tuple[int, str, str]:
         """Commit one event atomically. Only allowlisted metadata is persisted."""
         try:
             actions = getattr(event, "masking_actions")
@@ -108,17 +129,30 @@ class AuditStore:
                 int(getattr(event, "returned_rows")),
                 serialized_actions,
                 getattr(event, "denied_reason"),
+                getattr(event, "purpose", "unspecified"),
+                getattr(event, "policy_rule_id", "BASELINE_ROLE_POLICY"),
+                getattr(event, "decision_reason", "Baseline role policy applied."),
+                getattr(event, "backend", "unknown"),
             )
             with self._connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
+                previous = connection.execute(
+                    "SELECT event_hash FROM audit_events ORDER BY event_id DESC LIMIT 1"
+                ).fetchone()
+                previous_hash = previous["event_hash"] if previous else "0" * 64
                 connection.execute(
                     """INSERT INTO audit_events (
                         timestamp, username, role, query_id, query_fingerprint,
-                        outcome, returned_rows, masking_actions, denied_reason
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    values,
+                        outcome, returned_rows, masking_actions, denied_reason, purpose,
+                        policy_rule_id, decision_reason, backend, previous_hash, event_hash
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)""",
+                    values + (previous_hash,),
                 )
+                event_id = connection.execute("SELECT last_insert_rowid()").fetchone()[0]
+                event_hash = hashlib.sha256(self._canonical_payload(event_id, values, previous_hash)).hexdigest()
+                connection.execute("UPDATE audit_events SET event_hash=? WHERE event_id=?", (event_hash, event_id))
                 connection.execute("COMMIT")
+                return int(event_id), previous_hash, event_hash
         except (sqlite3.Error, TypeError, ValueError, AttributeError) as error:
             raise AuditWriteError("Audit event could not be committed") from error
 
@@ -127,8 +161,9 @@ class AuditStore:
         try:
             with self._connect() as connection:
                 rows = connection.execute(
-                    """SELECT timestamp, username, role, query_id, query_fingerprint,
-                              outcome, returned_rows, masking_actions, denied_reason
+                    """SELECT event_id, timestamp, username, role, query_id, query_fingerprint,
+                              outcome, returned_rows, masking_actions, denied_reason, purpose,
+                              policy_rule_id, decision_reason, backend, previous_hash, event_hash
                        FROM audit_events ORDER BY event_id"""
                 ).fetchall()
             from security.query_gateway import AuditEvent
@@ -144,6 +179,13 @@ class AuditStore:
                     returned_rows=row["returned_rows"],
                     masking_actions=json.loads(row["masking_actions"]),
                     denied_reason=row["denied_reason"],
+                    event_id=row["event_id"],
+                    previous_hash=row["previous_hash"],
+                    event_hash=row["event_hash"],
+                    purpose=row["purpose"],
+                    policy_rule_id=row["policy_rule_id"],
+                    decision_reason=row["decision_reason"],
+                    backend=row["backend"],
                 )
                 for row in rows
             ]
@@ -152,3 +194,73 @@ class AuditStore:
 
     def close(self) -> None:
         """Connections are scoped to operations, so there is nothing to close."""
+
+    @staticmethod
+    def _canonical_payload(event_id: int, values: tuple[object, ...], previous_hash: str) -> bytes:
+        (timestamp, username, role, query_id, query_fingerprint, outcome, returned_rows,
+         actions, denied_reason, purpose, policy_rule_id, decision_reason, backend) = values
+        payload = {
+            "event_id": int(event_id), "timestamp": timestamp, "username": username, "role": role,
+            "query_id": query_id, "query_fingerprint": query_fingerprint, "outcome": outcome,
+            "returned_rows": int(returned_rows), "masking_actions": actions,
+            "denied_reason": denied_reason, "previous_hash": previous_hash,
+            "purpose": purpose, "policy_rule_id": policy_rule_id, "decision_reason": decision_reason,
+            "backend": backend,
+        }
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+    @classmethod
+    def _backfill_chain(cls, connection: sqlite3.Connection) -> None:
+        rows = connection.execute(
+            """SELECT event_id, timestamp, username, role, query_id, query_fingerprint,
+                      outcome, returned_rows, masking_actions, denied_reason, purpose,
+                      policy_rule_id, decision_reason, backend, previous_hash, event_hash
+               FROM audit_events ORDER BY event_id"""
+        ).fetchall()
+        previous_hash = "0" * 64
+        for row in rows:
+            if row["event_hash"] and row["previous_hash"]:
+                previous_hash = row["event_hash"]
+                continue
+            values = (
+                row["timestamp"], row["username"], row["role"], row["query_id"],
+                row["query_fingerprint"], row["outcome"], row["returned_rows"],
+                row["masking_actions"], row["denied_reason"],
+                row["purpose"], row["policy_rule_id"], row["decision_reason"],
+                row["backend"],
+            )
+            event_hash = hashlib.sha256(cls._canonical_payload(row["event_id"], values, previous_hash)).hexdigest()
+            connection.execute(
+                "UPDATE audit_events SET previous_hash=?, event_hash=? WHERE event_id=?",
+                (previous_hash, event_hash, row["event_id"]),
+            )
+            previous_hash = event_hash
+
+    def verify_chain(self) -> bool:
+        """Verify row order, previous links, and each event digest."""
+        try:
+            with self._connect() as connection:
+                rows = connection.execute(
+                    """SELECT event_id, timestamp, username, role, query_id, query_fingerprint,
+                              outcome, returned_rows, masking_actions, denied_reason, purpose,
+                              policy_rule_id, decision_reason, backend, previous_hash, event_hash
+                       FROM audit_events ORDER BY event_id"""
+                ).fetchall()
+            previous_hash = "0" * 64
+            for row in rows:
+                if row["previous_hash"] != previous_hash:
+                    return False
+                values = (
+                    row["timestamp"], row["username"], row["role"], row["query_id"],
+                    row["query_fingerprint"], row["outcome"], row["returned_rows"],
+                    row["masking_actions"], row["denied_reason"],
+                    row["purpose"], row["policy_rule_id"], row["decision_reason"],
+                    row["backend"],
+                )
+                expected = hashlib.sha256(self._canonical_payload(row["event_id"], values, previous_hash)).hexdigest()
+                if row["event_hash"] != expected:
+                    return False
+                previous_hash = expected
+            return True
+        except (sqlite3.Error, ValueError, TypeError):
+            return False

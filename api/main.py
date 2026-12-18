@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
 from api.auth import JWTSettings, create_access_token
-from api.database_config import database_url_from_environment
+from api.database_config import banking_backend_from_environment, database_url_from_environment
 from api.dependencies import SlidingWindowLimiter, admin_user, current_user, enforce_limit
 from api.readiness import inspect_readiness
 from api.schemas import AuditResponse, HealthResponse, QueryRequest, QueryResponse, TokenRequest, TokenResponse, UserResponse
@@ -114,7 +114,8 @@ def create_app(
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        database_url = database_url_from_environment()
+        selected_backend = banking_backend_from_environment()
+        database_url = database_url_from_environment() if selected_backend == "postgresql" else None
         database_path = os.environ.get("MASKGUARD_DATABASE_PATH") or str(DEFAULT_DATABASE)
         auth_path = os.environ.get("MASKGUARD_AUTH_DB_PATH", "./maskguard_auth.sqlite3")
         if app.state.user_store is not None and app.state.user_store.database_path != Path(":memory:"):
@@ -189,6 +190,25 @@ def create_app(
     async def schema_overview(request: Request, user: UserIdentity = Depends(current_user)) -> dict[str, Any]:
         return request.app.state.gateway.schema_overview(user.role)
 
+    @app.get("/status")
+    async def system_status(request: Request, user: UserIdentity = Depends(current_user)) -> dict[str, Any]:
+        gateway = request.app.state.gateway
+        visible_schema = gateway.schema_overview(user.role)
+        classifications: dict[str, int] = {}
+        for columns in visible_schema.values():
+            for column in columns:
+                for label in column["classification"].split(","):
+                    classifications[label] = classifications.get(label, 0) + 1
+        return {
+            "role": user.role,
+            "banking_backend": gateway.backend.dialect_name,
+            "visible_table_count": len(visible_schema),
+            "visible_column_count": sum(len(columns) for columns in visible_schema.values()),
+            "classification_summary": classifications,
+            "backend_verification": "SQLite contract tests recorded; live selected database is not implied" if gateway.backend.dialect_name == "sqlite" else "Live PostgreSQL contract requires protected test database",
+            "integrity_evidence": "Synthetic fixture report only; active database is not fingerprinted",
+        }
+
     @app.get("/scanner")
     async def scanner_summary(request: Request, user: UserIdentity = Depends(admin_user)) -> dict[str, Any]:
         del user
@@ -206,7 +226,9 @@ def create_app(
     async def query(body: QueryRequest, request: Request, user: UserIdentity = Depends(current_user)) -> QueryResponse:
         enforce_limit(request, user.username.casefold(), "query")
         try:
-            result = request.app.state.gateway.execute(body.sql, user.role, body.parameters, user_identifier=user.username)
+            result = request.app.state.gateway.execute(
+                body.sql, user.role, body.parameters, user_identifier=user.username, purpose=body.purpose,
+            )
         except GatewayError as error:
             status_code = 504 if error.code == "QUERY_TIMEOUT" else 413 if error.code in {"ROW_LIMIT_EXCEEDED", "RESULT_SIZE_LIMIT_EXCEEDED"} else 400
             raise HTTPException(status_code=status_code, detail="Query was rejected or could not be completed") from None
@@ -217,6 +239,8 @@ def create_app(
             returned_rows=len(result.rows),
             rows=result.rows,
             masking_actions_by_column=result.masking_actions_by_column,
+            policy_rule_id=result.policy_rule_id,
+            decision_reason=result.decision_reason,
         )
 
     @app.get("/audit", response_model=list[AuditResponse])
@@ -225,6 +249,7 @@ def create_app(
         events = request.app.state.audit_store.list_events()
         return [
             AuditResponse(
+                event_id=event.event_id,
                 timestamp=event.timestamp,
                 username=event.user_identifier,
                 role=event.role,
@@ -234,6 +259,11 @@ def create_app(
                 returned_rows=event.returned_rows,
                 masking_actions=dict(event.masking_actions),
                 denied_reason=event.denied_reason,
+                purpose=event.purpose,
+                policy_rule_id=event.policy_rule_id,
+                decision_reason=event.decision_reason,
+                event_hash=event.event_hash,
+                backend=event.backend,
             )
             for event in events
         ]

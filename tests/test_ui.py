@@ -139,6 +139,8 @@ def test_streamlit_login_flow_displays_the_backend_role(monkeypatch, username, r
             return FakeResponse(200, {"username": username, "role": role})
         if url.endswith("/schema"):
             return FakeResponse(200, {"customers": [{"column": "emailid", "classification": "PII_HIGH", "access": "P"}]})
+        if url.endswith("/status"):
+            return FakeResponse(200, {"banking_backend": "sqlite", "classification_summary": {"PII_HIGH": 1}, "backend_verification": "synthetic test", "integrity_evidence": "synthetic test"})
         raise AssertionError("Unexpected API route in synthetic UI test")
 
     monkeypatch.setattr(requests.Session, "request", fake_request)
@@ -168,6 +170,8 @@ def test_streamlit_query_submits_to_api_and_displays_treatment(monkeypatch):
             return FakeResponse(200, {"username": "demo_analyst", "role": "ANALYST"})
         if url.endswith("/schema"):
             return FakeResponse(200, {"customers": [{"column": "emailid", "classification": "PII_HIGH", "access": "P"}]})
+        if url.endswith("/status"):
+            return FakeResponse(200, {"banking_backend": "sqlite", "classification_summary": {"PII_HIGH": 1}, "backend_verification": "synthetic test", "integrity_evidence": "synthetic test"})
         if url.endswith("/query"):
             return FakeResponse(200, {
                 "query_id": "synthetic-query", "returned_rows": 1,
@@ -203,6 +207,8 @@ def test_streamlit_admin_audit_view_loads_existing_endpoint(monkeypatch):
             return FakeResponse(200, {"username": "demo_admin", "role": "ADMIN"})
         if url.endswith("/schema"):
             return FakeResponse(200, {"customers": [{"column": "emailid", "classification": "PII_HIGH", "access": "P"}]})
+        if url.endswith("/status"):
+            return FakeResponse(200, {"banking_backend": "sqlite", "classification_summary": {"PII_HIGH": 1}, "backend_verification": "synthetic test", "integrity_evidence": "synthetic test"})
         if url.endswith("/audit"):
             return FakeResponse(200, [{
                 "timestamp": "2026-12-14T00:00:00+00:00", "username": "demo_support",

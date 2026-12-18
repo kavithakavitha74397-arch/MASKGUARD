@@ -74,6 +74,8 @@ A missing tokenization key keeps tokenized values fail-closed as redacted. A mis
 
 The SQL gateway supports PostgreSQL through `MASKGUARD_DATABASE_URL` or a mounted secret file named by `MASKGUARD_DATABASE_URL_FILE`. Configure one source only. The file setting avoids placing the URL in shell history or container environment metadata. The application reads it at startup and does not log its contents.
 
+For hosted environments that provide separate PostgreSQL references, configure all five validated components instead: `MASKGUARD_DATABASE_HOST`, `MASKGUARD_DATABASE_PORT`, `MASKGUARD_DATABASE_NAME`, `MASKGUARD_DATABASE_USER`, and `MASKGUARD_DATABASE_PASSWORD`. Do not configure these alongside either URL source. SQLAlchemy constructs the URL from components and safely handles reserved password characters. Port and required fields are validated with redacted errors.
+
 The secured PostgreSQL target is database `maskguard`, application role `maskguard_app`, and separate administrative role `maskguard_user`. A legacy local Saffron fixture uses a different database and role, contains password fallbacks, and grants table-wide access to `maskguard_reader`; its Compose file and credential script are excluded from publication. It does not reproduce the secured deployment. Do not use it against a live database or volume. A separate isolated deployment-test Compose project is still required before this setup can be reproduced with Docker.
 
 The root `01_schema_safe.sql` is the non-destructive nine-table schema. The legacy nested SQL directory is excluded from publication because it contains data exports and destructive fixture initialization scripts. Any synthetic seed data for an isolated test database must be supplied separately and reviewed before use. Never run initialization scripts on an existing persistent volume.
@@ -108,7 +110,7 @@ Check API readiness inside the service with `docker compose exec api python -m a
 
 Deploy the API and Streamlit UI as separate Railway services from the same GitHub repository. Configure each service to use its Dockerfile at the repository root: `Dockerfile.api` for the API and `Dockerfile.ui` for the UI. The Dockerfiles honor Railway's `PORT` variable; set API `PORT=8000` and UI `PORT=8501`. Generate HTTPS public domains for the API and UI, and set API health check path to `/health` and UI health check path to `/_stcore/health`.
 
-Provision a PostgreSQL service or connect an existing secured PostgreSQL database with the expected schema. Configure the API `MASKGUARD_DATABASE_URL` using the PostgreSQL service's private connection URL and the dedicated SELECT-only application role. Do not use database administrator credentials. Set unique `MASKGUARD_JWT_SECRET` and `MASKGUARD_TOKENIZATION_KEY` values in Railway's API service variables; generate independent random values of at least 32 bytes. Set `MASKGUARD_ENV=production`, `MASKGUARD_ENABLE_DEMO_BOOTSTRAP=false`, `MASKGUARD_AUTH_DB_PATH=/data/auth.sqlite3`, and `MASKGUARD_AUDIT_DB_PATH=/data/audit.sqlite3`.
+Provision a PostgreSQL service or connect an existing secured PostgreSQL database with the expected schema. Set `MASKGUARD_BANKING_BACKEND=postgresql` explicitly. Configure exactly one database source: `MASKGUARD_DATABASE_URL` (or `_FILE`), or all five `MASKGUARD_DATABASE_HOST`, `MASKGUARD_DATABASE_PORT`, `MASKGUARD_DATABASE_NAME`, `MASKGUARD_DATABASE_USER`, and `MASKGUARD_DATABASE_PASSWORD` values using Railway references. Component settings safely handle reserved password characters. An empty unresolved PostgreSQL reference now fails startup instead of selecting SQLite. Do not use database administrator credentials. Set unique `MASKGUARD_JWT_SECRET` and `MASKGUARD_TOKENIZATION_KEY` values in Railway's API service variables; generate independent random values of at least 32 bytes. Set `MASKGUARD_ENV=production`, `MASKGUARD_ENABLE_DEMO_BOOTSTRAP=false`, `MASKGUARD_AUTH_DB_PATH=/data/auth.sqlite3`, and `MASKGUARD_AUDIT_DB_PATH=/data/audit.sqlite3`.
 
 Attach a persistent Railway volume to the API service at `/data`; otherwise authentication and audit SQLite files will not survive redeploys. The API entrypoint adjusts ownership of this dedicated mount and drops to its unprivileged runtime UID before starting FastAPI. The existing UI client requires HTTPS for non-local API origins, so set `MASKGUARD_API_URL` on the UI service to the API's HTTPS public domain, for example `https://${{API.RAILWAY_PUBLIC_DOMAIN}}` when the service is named `API`. This makes the API reachable publicly; its existing authentication, authorization, and query controls remain in force. Configure each generated domain to target its service's listening port. Keep all credentials in Railway's variable manager, never in GitHub or `.env.example`.
 
@@ -186,6 +188,8 @@ Sign in with the corresponding provisioned account. The UI obtains the role from
 
 The query view labels each output column with the masking action reported by the gateway. Access permission and value treatment are separate. The Admin audit page uses the existing `/audit` endpoint; the API also checks Admin authorization.
 
+Queries can declare one of `general_read`, `customer_support`, `risk_analytics`, or `audit_review` as business purpose. Purpose rules can narrow the authenticated role's access and never grant permissions beyond its table/column policy. Missing purpose retains only baseline role policy; unsupported purposes are denied. The dashboard's backend status and classification summary are live API metadata; integrity and backend verification labels refer to test evidence and do not assert that the active banking database was fingerprinted.
+
 The current application role scope is:
 
 | Role | Current access |
@@ -211,6 +215,8 @@ Run the complete suite from the project root:
 python -m pytest -q --basetemp=.pytest-tmp
 ```
 
+On Windows, if an existing temp directory cannot be cleaned, use a fresh system temp directory and disable pytest's cache plugin, for example `python -m pytest -q -p no:cacheprovider --basetemp="$env:TEMP\maskguard-run-unique"`.
+
 The tests use synthetic fixtures; they do not query or modify the organizer dataset. PostgreSQL adapter checks run without a server. The optional live gateway check requires `MASKGUARD_TEST_POSTGRES_URL` through a protected test-runner environment, pointing to the dedicated `maskguard_app` login on the documented test database. It verifies connection identity, masked reads, policy/parser denials, read-only transaction mode, and transaction-local timeouts. Write-shaped input is rejected by the gateway before a write statement is sent to PostgreSQL. The test is skipped when the variable is absent. Never put a real connection URL in source or shell command history.
 
 ## Current API endpoints
@@ -222,3 +228,5 @@ The tests use synthetic fixtures; they do not query or modify the organizer data
 - `GET /audit` (ADMIN only)
 
 The application does not expose public user-management endpoints. See [DEPLOYMENT.md](DEPLOYMENT.md) for PostgreSQL setup and deployment gates. See [docs/api_security.md](docs/api_security.md), [docs/query_gateway.md](docs/query_gateway.md), and [docs/masking_engine.md](docs/masking_engine.md) for implementation details.
+
+Implementation evidence: [baseline](docs/IMPLEMENTATION_BASELINE.md), [backend verification](docs/DATABASE_BACKEND_VERIFICATION.md), [classification evaluation](docs/CLASSIFICATION_EVALUATION.md), [raw-data integrity](docs/RAW_DATA_INTEGRITY_EVIDENCE.md), [role demonstration](docs/ROLE_DEMONSTRATION.md), [requirement traceability](docs/REQUIREMENT_TRACEABILITY.md), [judge demo](docs/JUDGE_DEMO.md), and [final verification](docs/FINAL_VERIFICATION_REPORT.md).
